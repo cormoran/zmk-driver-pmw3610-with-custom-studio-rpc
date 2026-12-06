@@ -273,6 +273,7 @@ class PMW3610RenodeTests(unittest.TestCase):
 
     def test_05_key_activity_extends_run_mode(self):
         """Drive tester_xiao's active-low D0 key (P0.02) without moving the sensor."""
+        # build-renode.yaml sets a five-second window for this test.
         self._mon("pause")
         self.addCleanup(self.session.go)
         self._mon("sysbus.gpio0 OnGPIO 2 true")

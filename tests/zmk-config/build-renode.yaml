@@ -19,12 +19,15 @@
 # CONFIG_PMW3610_LOG_LEVEL_DBG surfaces the driver's per-report "x/y: N/N"
 # line on the console UART, which the test asserts against motion injected
 # through the simulated sensor's Renode monitor hooks.
+# Use a shorter key-activity window so the regression can exercise expiration
+# quickly. The hardware build test checks the default separately.
 include:
   - artifact: renode
     board: xiao_ble//zmk
     shield: tester_xiao
     cmake-args: >-
       -DCONFIG_PMW3610_LOG_LEVEL_DBG=y
+      -DCONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS=5000
     snippets:
       - renode-console-uart
       - pmw3610-trackball

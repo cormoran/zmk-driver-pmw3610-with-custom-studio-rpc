@@ -76,7 +76,7 @@ class WestCommandsTests(unittest.TestCase):
                         "CONFIG_PMW3610=y",
                         "CONFIG_INPUT=y",
                         "CONFIG_ZMK_POINTING=y",
-                        "CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS=5000",
+                        "CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS=30000",
                         "CONFIG_USB_DEVICE_STACK=y",
                         "# CONFIG_ZMK_STUDIO is not set",
                         NotFound("CONFIG_ZMK_PMW3610_STUDIO_RPC"),

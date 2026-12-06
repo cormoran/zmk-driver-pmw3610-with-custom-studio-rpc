@@ -53,7 +53,7 @@ config PMW3610_SMART_ALGORITHM
 
 config PMW3610_KEY_ACTIVITY_BOOST_MS
     int "PMW3610 Run mode duration after a key event (ms)"
-    default 5000
+    default 30000
     range 0 60000
     help
       Keep the sensor in Run mode after a key press or release on this controller.

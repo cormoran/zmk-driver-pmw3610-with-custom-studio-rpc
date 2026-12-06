@@ -172,7 +172,7 @@ stays in its highest-performance Run mode. This also applies when USB is
 only supplying power, provided the firmware has USB detection enabled.
 
 On battery, each key press or release observed by that controller keeps
-the sensor in Run mode for 5 seconds by default. Each new key event restarts
+the sensor in Run mode for 30 seconds by default. Each new key event restarts
 the timer, so the sensor is ready when you switch from typing to the
 trackball. After the timer expires, the sensor uses its configured Run and
 Rest timings. Set `CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS` in your ZMK `.conf`
