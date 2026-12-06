@@ -69,10 +69,9 @@ trackball: SPI.PMW3610 @ spi0
 spi2: SPI.NRF52840_SPI @ sysbus 0x40023000
     -> nvic@0x23
 
-gpio0: GPIOPort.NRF52840_GPIO @ sysbus 0x50000500
+// The level-triggered key (P0.02) and motion (P1.14) IRQs need LATCH.
+gpio0: GPIOPort.NRF52840_GPIO_WithLatch @ sysbus 0x50000500
 
-// gpio1 carries the sensor's level-triggered motion IRQ (P1.14), so it needs
-// a working LATCH register -- see NRF52840_GPIO_WithLatch.cs.
 gpio1: GPIOPort.NRF52840_GPIO_WithLatch @ sysbus 0x50000800
     15 -> trackball@0
 

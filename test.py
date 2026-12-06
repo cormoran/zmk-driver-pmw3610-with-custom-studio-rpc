@@ -37,13 +37,7 @@ class ConfigAndDeviceTree:
 
 
 class WestCommandsTests(unittest.TestCase):
-    WEST_TOPDIR: Path
-    BUILD_DIR: Path
-
-    @classmethod
-    def setUpClass(cls):
-        cls.WEST_TOPDIR = Path(run_west(["topdir"]).stdout.strip())
-        cls.BUILD_DIR = cls.WEST_TOPDIR / "build"
+    BUILD_DIR = THIS_DIR / "build"
 
     @unittest.skipUnless(
         platform.system() == "Linux", "zmk-test is only supported on Linux"
@@ -82,6 +76,8 @@ class WestCommandsTests(unittest.TestCase):
                         "CONFIG_PMW3610=y",
                         "CONFIG_INPUT=y",
                         "CONFIG_ZMK_POINTING=y",
+                        "CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS=30000",
+                        "CONFIG_USB_DEVICE_STACK=y",
                         "# CONFIG_ZMK_STUDIO is not set",
                         NotFound("CONFIG_ZMK_PMW3610_STUDIO_RPC"),
                     ],
@@ -208,7 +204,17 @@ class WestCommandsTests(unittest.TestCase):
         for artifact in artifacts_and_expected_build_params.keys():
             shutil.rmtree(self.BUILD_DIR / artifact, ignore_errors=True)
 
-        result = run_west(["zmk-build", "tests/zmk-config", "-q"])
+        result = run_west(
+            [
+                "zmk-build",
+                "tests/zmk-config",
+                "-m",
+                ".",
+                "-d",
+                str(self.BUILD_DIR),
+                "-q",
+            ]
+        )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
         for artifact, entries in artifacts_and_expected_build_params.items():

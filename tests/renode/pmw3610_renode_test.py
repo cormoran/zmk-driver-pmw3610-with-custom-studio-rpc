@@ -253,6 +253,44 @@ class PMW3610RenodeTests(unittest.TestCase):
             f"driver did not report the second injected motion (-7, 33):\n{log}",
         )
 
+    def _run_for(self, seconds: float) -> None:
+        # RunFor is synchronous in the monitor and can outlast the normal
+        # socket timeout. Wait for its completion before reading registers.
+        assert self.session is not None and self.session.mon is not None
+        monitor = self.session.mon
+        timeout = monitor.sock.gettimeout()
+        marker = "PMW3610 virtual time advanced"
+        monitor.sock.sendall(
+            f'emulation RunFor "{seconds}"; echo "{marker}"\n'.encode()
+        )
+        try:
+            output = renode_harness.wait_for_text(
+                monitor.sock, f"{marker}\r", timeout=45
+            )
+        finally:
+            monitor.sock.settimeout(timeout)
+        self.assertIn(f"{marker}\r", output)
+
+    def test_05_key_activity_extends_run_mode(self):
+        """Drive tester_xiao's active-low D0 key (P0.02) without moving the sensor."""
+        # build-renode.yaml sets a five-second window for this test.
+        self._mon("pause")
+        self.addCleanup(self.session.go)
+        self._mon("sysbus.gpio0 OnGPIO 2 true")
+        self._run_for(5.1)
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0)
+
+        self._mon("sysbus.gpio0 OnGPIO 2 false")
+        self._run_for(3)
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0xF0)
+
+        self._mon("sysbus.gpio0 OnGPIO 2 true")
+        self._run_for(3)
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0xF0)
+
+        self._run_for(2.1)
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

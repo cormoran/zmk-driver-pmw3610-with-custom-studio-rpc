@@ -55,6 +55,7 @@ struct pixart_data {
     int async_init_retry_count; // retry count for async init
 
     bool ready; // whether init is finished successfully
+    bool force_run;
     bool last_read_burst;
     int err; // error code during async init
 
