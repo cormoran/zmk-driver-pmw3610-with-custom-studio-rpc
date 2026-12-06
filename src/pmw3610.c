@@ -14,6 +14,11 @@
 #include <zmk/keymap.h>
 #include <zmk/activity.h>
 #include <zmk/events/activity_state_changed.h>
+#include <zmk/events/position_state_changed.h>
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
+#include <zmk/events/usb_conn_state_changed.h>
+#include <zmk/usb.h>
+#endif
 #include "pmw3610.h"
 #include <cormoran/pmw3610/pmw3610_api.h>
 #include <cormoran/pmw3610/pmw3610_settings_apply.h>
@@ -369,41 +374,54 @@ static int pmw3610_set_downshift_time(const struct device *dev, uint8_t reg_addr
     return err;
 }
 
-/* Set the performance (force-awake) register.
- *
- * `force_awake_runtime` reflects the current runtime force-awake flag (from
- * pixart_data.runtime.force_awake, which may differ from the DT
- * force-awake property once changed via settings/RPC). When disabled, the
- * performance register is left untouched (matches previous behavior where
- * config->force_awake gated the whole function). */
-static int pmw3610_set_performance(const struct device *dev, bool force_awake_runtime,
-                                   bool enabled) {
-    int err = 0;
+static struct k_spinlock key_activity_lock;
+static int64_t key_boost_until_ms;
 
-    if (force_awake_runtime) {
-        uint8_t value;
-        err = pmw3610_read_reg(dev, PMW3610_REG_PERFORMANCE, &value);
-        if (err) {
-            LOG_ERR("Can't read ref-performance %d", err);
-            return err;
-        }
-        LOG_INF("Get performance register (reg value 0x%x)", value);
+static int64_t pmw3610_key_boost_remaining_ms(void) {
+    k_spinlock_key_t key = k_spin_lock(&key_activity_lock);
+    int64_t remaining = key_boost_until_ms - k_uptime_get();
+    k_spin_unlock(&key_activity_lock, key);
+    return remaining;
+}
 
-        uint8_t perf = value & 0x0F; // reset bit[3..0] to 0x0 (normal operation)
-        if (enabled) {
-            perf |= 0xF0; // set bit[3..0] to 0xF (force awake)
-        }
-        if (perf != value) {
-            err = pmw3610_write(dev, PMW3610_REG_PERFORMANCE, perf);
-            if (err) {
-                LOG_ERR("Can't write performance register %d", err);
-                return err;
-            }
-            LOG_INF("Set performance register (reg value 0x%x)", perf);
-        }
+/* Caller holds data->lock. After a sensor reset, read back the register even
+ * if the requested mode matches the last one applied. */
+static int pmw3610_set_force_run_locked(const struct device *dev, bool force_run,
+                                        bool after_reset) {
+    struct pixart_data *data = dev->data;
+    if (!after_reset && force_run == data->force_run) {
+        return 0;
     }
 
-    return err;
+    uint8_t value;
+    int err = pmw3610_read_reg(dev, PMW3610_REG_PERFORMANCE, &value);
+    if (err) {
+        LOG_ERR("Can't read performance register: %d", err);
+        return err;
+    }
+
+    uint8_t performance = (value & 0x0F) | (force_run ? 0xF0 : 0);
+    if (performance != value) {
+        err = pmw3610_write(dev, PMW3610_REG_PERFORMANCE, performance);
+        if (err) {
+            LOG_ERR("Can't write performance register: %d", err);
+            return err;
+        }
+        LOG_DBG("Set performance register to 0x%02x", performance);
+    }
+    data->force_run = force_run;
+    return 0;
+}
+
+static int pmw3610_update_performance_locked(const struct device *dev, bool after_reset) {
+    struct pixart_data *data = dev->data;
+    bool force_run = pmw3610_key_boost_remaining_ms() > 0 ||
+                     (data->runtime.force_awake && zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE);
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
+    force_run |= zmk_usb_is_powered();
+#endif
+
+    return pmw3610_set_force_run_locked(dev, force_run, after_reset);
 }
 
 static int pmw3610_set_interrupt(const struct device *dev, const bool en) {
@@ -482,10 +500,6 @@ static int pmw3610_async_init_configure(const struct device *dev) {
     k_mutex_unlock(&data->lock);
 
     if (!err) {
-        err = pmw3610_set_performance(dev, rt.force_awake, true);
-    }
-
-    if (!err) {
         k_mutex_lock(&data->lock, K_FOREVER);
         err = pmw3610_set_cpi_locked(dev, rt.cpi);
         k_mutex_unlock(&data->lock);
@@ -515,6 +529,12 @@ static int pmw3610_async_init_configure(const struct device *dev) {
 
     if (!err) {
         err = pmw3610_set_sample_time(dev, PMW3610_REG_REST3_RATE, rt.rest3_sample_ms);
+    }
+
+    if (!err) {
+        k_mutex_lock(&data->lock, K_FOREVER);
+        err = pmw3610_update_performance_locked(dev, true);
+        k_mutex_unlock(&data->lock);
     }
 
     if (err) {
@@ -871,15 +891,22 @@ static const struct sensor_driver_api pmw3610_driver_api = {
 #if IS_ENABLED(CONFIG_PM_DEVICE)
 
 static int pmw3610_suspend(const struct device *dev) {
-    const struct pixart_config *config = dev->config;
     struct pixart_data *data = dev->data;
     LOG_DBG("Suspend PMW3610");
-    if (!data->ready) {
+    k_mutex_lock(&data->lock, K_FOREVER);
+    if (data->ready) {
+        int err = pmw3610_set_force_run_locked(dev, false, false);
+        if (err) {
+            k_mutex_unlock(&data->lock);
+            return err;
+        }
+    } else {
         k_work_cancel_delayable(&data->init_work);
     }
     data->ready = false;
     data->async_init_step = ASYNC_INIT_STEP_COUNT; // to finish on-going async init step
     data->async_init_retry_count = 0;
+    k_mutex_unlock(&data->lock);
 
     int ret = pmw3610_disable_irq(dev);
     if (ret < 0) {
@@ -938,33 +965,54 @@ DT_INST_FOREACH_STATUS_OKAY(PMW3610_DEFINE)
 static const struct device *pmw3610_devs[] = {
     DT_FOREACH_STATUS_OKAY(cormoran_pmw3610, GET_PMW3610_DEV)};
 
-static int on_activity_state(const zmk_event_t *eh) {
-    struct zmk_activity_state_changed *state_ev = as_zmk_activity_state_changed(eh);
-
-    if (!state_ev) {
-        LOG_WRN("NO EVENT, leaving early");
-        return 0;
-    }
-
-    bool enable = state_ev->state == ZMK_ACTIVITY_ACTIVE ? 1 : 0;
-    LOG_DBG("Change PMW3610 performance to %s", enable ? "active" : "inactive");
+static void pmw3610_power_work_handler(struct k_work *work) {
+    int64_t remaining = pmw3610_key_boost_remaining_ms();
+    bool retry = false;
     for (size_t i = 0; i < ARRAY_SIZE(pmw3610_devs); i++) {
         const struct device *dev = pmw3610_devs[i];
         struct pixart_data *data = dev->data;
-        if (!data->ready) {
+        if (!device_is_ready(dev)) {
             continue;
         }
-        k_mutex_lock(&data->lock, K_FOREVER);
-        bool force_awake = data->runtime.force_awake;
+        /* A Studio frame capture can hold the lock across SPI waits. */
+        if (k_mutex_lock(&data->lock, K_NO_WAIT) != 0) {
+            retry = true;
+            continue;
+        }
+        if (data->ready && pmw3610_update_performance_locked(dev, false) != 0) {
+            retry = true;
+        }
         k_mutex_unlock(&data->lock);
-        pmw3610_set_performance(dev, force_awake, enable);
     }
 
-    return 0;
+    if (retry || remaining > 0) {
+        int64_t delay = retry ? 100 : remaining;
+        if (remaining > 0) {
+            delay = MIN(delay, remaining);
+        }
+        /* An event that queued an immediate update takes precedence. */
+        k_work_schedule(k_work_delayable_from_work(work), K_MSEC(delay));
+    }
 }
 
-ZMK_LISTENER(zmk_pmw3610_idle_sleeper, on_activity_state);
-ZMK_SUBSCRIPTION(zmk_pmw3610_idle_sleeper, zmk_activity_state_changed);
+K_WORK_DELAYABLE_DEFINE(pmw3610_power_work, pmw3610_power_work_handler);
+
+static int pmw3610_power_event(const zmk_event_t *eh) {
+    if (as_zmk_position_state_changed(eh) && CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS > 0) {
+        k_spinlock_key_t key = k_spin_lock(&key_activity_lock);
+        key_boost_until_ms = k_uptime_get() + CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS;
+        k_spin_unlock(&key_activity_lock, key);
+    }
+    k_work_reschedule(&pmw3610_power_work, K_NO_WAIT);
+    return ZMK_EV_EVENT_BUBBLE;
+}
+
+ZMK_LISTENER(pmw3610_power, pmw3610_power_event);
+ZMK_SUBSCRIPTION(pmw3610_power, zmk_activity_state_changed);
+ZMK_SUBSCRIPTION(pmw3610_power, zmk_position_state_changed);
+#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
+ZMK_SUBSCRIPTION(pmw3610_power, zmk_usb_conn_state_changed);
+#endif
 
 //////// Public API (see include/cormoran/pmw3610/pmw3610_api.h) //////////
 
@@ -1235,15 +1283,9 @@ int pmw3610_set_force_awake(const struct device *dev, bool enabled) {
     }
     struct pixart_data *data = dev->data;
 
-    /* Reflect current keyboard activity state: force-awake only takes
-     * effect while ZMK considers the keyboard active (matches
-     * on_activity_state()'s existing behavior; this is not itself an
-     * activity-state change, just an immediate re-application of it). */
-    bool active = zmk_activity_get_state() == ZMK_ACTIVITY_ACTIVE;
-
     k_mutex_lock(&data->lock, K_FOREVER);
     data->runtime.force_awake = enabled;
-    int err = data->ready ? pmw3610_set_performance(dev, enabled, active) : 0;
+    int err = data->ready ? pmw3610_update_performance_locked(dev, false) : 0;
     k_mutex_unlock(&data->lock);
     return err;
 }
@@ -1342,7 +1384,7 @@ static int pmw3610_capture_wait_bit(const struct device *dev, uint8_t reg, uint8
  * downshifts to Rest3 (~500ms/frame -- measured ~433ms/pixel during Phase D
  * hardware validation, i.e. ~4 minutes for a full 484-pixel frame). Setting
  * PERFORMANCE bits[7:4] = 0xF (force awake, same write
- * pmw3610_set_performance() uses) keeps the sensor in Run mode; the
+ * pmw3610_set_force_run_locked() uses) keeps the sensor in Run mode; the
  * post-capture power-up reset restores the register.
  *
  * Confirm run mode before arming: the force-run write only manifests at the

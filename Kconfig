@@ -51,6 +51,14 @@ config PMW3610_SMART_ALGORITHM
     The algorithm is used to extend the tracking acrocss a wider range of surfaces
     such as graniles and tiles.
 
+config PMW3610_KEY_ACTIVITY_BOOST_MS
+    int "PMW3610 Run mode duration after a key event (ms)"
+    default 5000
+    range 0 60000
+    help
+      Keep the sensor in Run mode after a key press or release on this controller.
+      Each key event restarts the timer. Set to 0 to disable the key activity boost.
+
 config PMW3610_RUN_DOWNSHIFT_TIME_MS
     int "PMW3610's default RUN mode downshift time"
     default 128

@@ -253,6 +253,25 @@ class PMW3610RenodeTests(unittest.TestCase):
             f"driver did not report the second injected motion (-7, 33):\n{log}",
         )
 
+    def test_05_key_activity_extends_run_mode(self):
+        """Drive tester_xiao's active-low D0 key (P0.02) without moving the sensor."""
+        self._mon("pause")
+        self.addCleanup(self.session.go)
+        self._mon("sysbus.gpio0 OnGPIO 2 true")
+        self._mon('emulation RunFor "5.1"')
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0)
+
+        self._mon("sysbus.gpio0 OnGPIO 2 false")
+        self._mon('emulation RunFor "3"')
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0xF0)
+
+        self._mon("sysbus.gpio0 OnGPIO 2 true")
+        self._mon('emulation RunFor "3"')
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0xF0)
+
+        self._mon('emulation RunFor "2.1"')
+        self.assertEqual(self._sensor_int("ReadRegister 0x11") & 0xF0, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

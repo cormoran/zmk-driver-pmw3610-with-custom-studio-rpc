@@ -165,6 +165,23 @@ For more info on modules, you can read through through the [Zephyr modules page]
    - `src/settings/pmw3610_settings.c` — runtime settings integration
    - `web/src/App.tsx` — web UI
 
+### Sensor power management
+
+When ZMK detects USB power on the controller with the PMW3610, the sensor
+stays in its highest-performance Run mode. This also applies when USB is
+only supplying power, provided the firmware has USB detection enabled.
+
+On battery, each key press or release observed by that controller keeps
+the sensor in Run mode for 5 seconds by default. Each new key event restarts
+the timer, so the sensor is ready when you switch from typing to the
+trackball. After the timer expires, the sensor uses its configured Run and
+Rest timings. Set `CONFIG_PMW3610_KEY_ACTIVITY_BOOST_MS` in your ZMK `.conf`
+to adjust the window or set it to `0` to disable the key boost.
+
+The per-sensor `force_awake` setting also keeps the sensor in Run mode
+while ZMK reports its activity state as active. On a split peripheral,
+USB and key activity are evaluated on that half using the events it receives.
+
 ### Runtime settings (`cormoran__pmw3610` custom settings)
 
 With `CONFIG_ZMK_PMW3610_CUSTOM_SETTINGS=y`, the following keys are
